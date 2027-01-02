@@ -42,7 +42,7 @@ Open `/admin` to sign in and view registrations, search records, inspect details
 
 Authentication happens in PostgreSQL through narrowly scoped RPC functions. Password hashes and session hashes live in the unexposed `echo_private` schema, with RLS and no browser-role table grants. Reading registration data requires a valid opaque session token, checked on every request. Tokens expire after eight hours, are revocable on logout, and stay in browser memory only; refreshing or closing the page requires signing in again. Five failed login attempts lock that administrator account for 15 minutes. No password, private key, or session token is embedded in the browser build or stored in localStorage/sessionStorage. Administrator sessions can view registrations and change their application roles. The dashboard has no edit-personal-details or delete actions.
 
-The admin dashboard uses the same two public build variables as the form. Cloudflare Pages routing is included in `public/_redirects`. If hosting through Workers static assets, enable SPA fallback (`assets.not_found_handling = "single-page-application"`) in the deployment's Wrangler configuration so direct navigation to `/admin` serves the app.
+The admin dashboard uses the same two public build variables as the form. Cloudflare Pages uses its default SPA fallback (keep the root build output free of `404.html`). Workers static assets use the checked-in `wrangler.jsonc` with `assets.not_found_handling = "single-page-application"`, so direct navigation to `/admin` and `/admin/create-password` serves the app. No `_redirects` rewrite file is required.
 
 To rotate the bootstrap `admin` password after migration 006, use the Supabase SQL Editor to update its `echo_private.admin_credentials.password_hash` with `extensions.crypt` and `extensions.gen_salt('bf', 12)` and increment `password_version` in the same transaction. Delete its rows in `echo_private.admin_sessions` to clean up existing sessions. Keep the private schema unexposed; do not add public SELECT grants or policies for the dashboard.
 
@@ -96,7 +96,15 @@ For **Cloudflare Pages with Git integration**:
 4. Use `npm run build` with output directory `dist`. If the Git repository contains the app inside `attendent/`, set the build root to `attendent`.
 5. Trigger a new build/deployment after saving the variables. Reload the newly deployed site when the build completes.
 
-For **Cloudflare Workers Builds**, put these same two variables under **Settings → Build → Build variables and secrets**, then trigger a new build. This static Vite app reads build-time variables; Worker runtime bindings are a separate configuration.
+For **Cloudflare Workers Builds** (the `echo-attendant` Worker):
+
+1. Under **Settings → Build**, set the root directory to the folder containing `package.json` and `wrangler.jsonc`. Use `attendent` if the repository contains that subfolder, or leave the root blank if those files are at the repository root.
+2. Set the **Build command** to `npm run build` and the **Deploy command** to `npx wrangler deploy`.
+3. Put `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` under **Build variables and secrets**, then trigger a new build. This static Vite app reads build-time variables; Worker runtime bindings are separate.
+4. Commit the checked-in `wrangler.jsonc` with the app. It names the Worker `echo-attendant`, deploys `dist` as static assets, and enables single-page application navigation for `/admin` and `/admin/create-password`. No Worker JavaScript entry point is needed for this static app.
+5. After deploying, copy the actual production `workers.dev` address from Cloudflare into the Supabase Edge Function secret `APP_BASE_URL`, then resend invitations. Existing emails keep their original URL.
+
+To check the Worker packaging locally without uploading anything, run `npm run build` followed by `npx wrangler deploy --dry-run`. A failed Cloudflare build can occur during dependency installation, the app build, or the Wrangler deploy step; inspect the first error in its build log before changing dependencies. If deployment reports `Invalid _redirects configuration` / `Infinite loop detected`, remove the old `public/_redirects` rewrite file and deploy the latest code with the SPA configuration above. Use a current Node.js LTS release for Wrangler; older non-LTS Node versions can fail before the CLI starts.
 
 For **Direct Upload**, build locally with the working `.env.local`, then upload the resulting `dist` directory as a new deployment. Upload the compiled assets; `.env.local` is not a browser asset.
 

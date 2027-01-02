@@ -33,3 +33,6 @@ test-results/
 .env.*
 !.env.example
 supabase/.temp/
+
+# Cloudflare local tooling state
+.wrangler/
