@@ -70,3 +70,11 @@ test('identifies missing database setup without exposing database details', asyn
     })
   }
 })
+
+test('the public registration client never submits a user-supplied role', async () => {
+  await submitRegistration({ ...valid, role: 'admin' } as typeof valid, id, { environment, fetcher: async (_url, init) => {
+    const body = JSON.parse(String(init?.body))
+    assert.equal(Object.hasOwn(body.p_registration, 'role'), false)
+    return Response.json({ id })
+  } })
+})

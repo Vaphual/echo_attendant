@@ -4,9 +4,13 @@
 begin;
 
 alter table public.registrations add column if not exists nickname text;
+alter table public.registrations add column if not exists role text not null default 'member';
 
 do $repair$
 begin
+  if not exists (select 1 from pg_catalog.pg_constraint where conrelid = 'public.registrations'::regclass and conname = 'registrations_role_check') then
+    alter table public.registrations add constraint registrations_role_check check (role in ('admin', 'member'));
+  end if;
   if not exists (
     select 1 from pg_catalog.pg_constraint
     where conrelid = 'public.registrations'::regclass
@@ -63,6 +67,7 @@ begin
   incoming.middle_name := nullif(btrim(p_registration ->> 'middleName'), '');
   incoming.last_name := btrim(p_registration ->> 'lastName');
   incoming.nickname := nullif(btrim(p_registration ->> 'nickname'), '');
+  incoming.role := 'member';
   incoming.date_of_birth := make_date(substring(dob from 7 for 4)::integer, substring(dob from 1 for 2)::integer, substring(dob from 4 for 2)::integer);
   incoming.phone := p_registration ->> 'phone';
   incoming.email := btrim(p_registration ->> 'email');
@@ -79,7 +84,7 @@ begin
   -- Identical retries acknowledge the original save without producing duplicates.
   -- Reusing an ID with different data never overwrites or discloses a saved record.
   select * into existing from public.registrations where id = p_request_id;
-  if (to_jsonb(existing) - 'created_at') is distinct from (to_jsonb(incoming) - 'created_at') then
+  if (to_jsonb(existing) - 'created_at' - 'role') is distinct from (to_jsonb(incoming) - 'created_at' - 'role') then
     raise sqlstate '23505' using message = 'This request ID has already been used.';
   end if;
   return jsonb_build_object('id', p_request_id);

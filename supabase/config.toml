@@ -1,1 +1,5 @@
 project_id = "echo"
+
+# This app uses custom administrator sessions, checked inside the function by PostgreSQL.
+[functions.admin-invitations]
+verify_jwt = false

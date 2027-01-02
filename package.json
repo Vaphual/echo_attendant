@@ -12,7 +12,7 @@
     "test": "npm run test:unit && npm run test:database",
     "test:e2e": "playwright test",
     "test:unit": "node --import tsx --test tests/*.test.ts",
-    "test:database": "node --test tests/database.test.mjs"
+    "test:database": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^6.0.2",
