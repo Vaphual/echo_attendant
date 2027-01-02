@@ -57,6 +57,53 @@ Apply [202612310005_user_roles.sql](supabase/migrations/202612310005_user_roles.
 - Direct browser table writes remain forbidden. Changes are recorded in the private `echo_private.role_changes` audit table. The public registration form has no role selector.
 - Registration does not create Supabase Auth accounts or change Supabase's built-in `anon`/`authenticated` database roles. Admin-role records receive an email invitation to create an individual dashboard password through the existing private credential store, as described below.
 
+## Registration welcome emails
+
+Every new registrant receives a branded **Welcome to ECHO!** email after a confirmed save, regardless of their application role. This uses the existing Resend integration. The email includes the ECHO logo from `APP_BASE_URL/echo-logo.jpg`, the welcome message, and Instagram, Facebook, and website links. Keep `APP_BASE_URL` set to the publicly accessible website origin so email clients can load the logo. Administrator create-password invitations remain separate.
+
+Apply [202701020009_welcome_greeting.sql](supabase/migrations/202701020009_welcome_greeting.sql) after migration 008 for personalized greetings: `Hi Nickname,` when a nickname is present, or `Hi FirstName LastName,` when it is null, empty, or whitespace. This updates the queue trigger and messages that have never been attempted; sent messages are preserved. The public form still requires a nickname.
+
+The **Visit our Website** link in both email versions points to `https://fgaimecho.com/`.
+
+## Duplicate registrations
+
+Apply [202701020010_prevent_duplicate_registrations.sql](supabase/migrations/202701020010_prevent_duplicate_registrations.sql) after migration 009, deploy `register`, then rebuild/redeploy the website for the updated duplicate message. New registrations must use an email address that is not already registered. Email matching ignores capitalization and surrounding spaces. Matching names or phone numbers alone do not block different people from registering.
+
+The database enforces this rule through a private table with a unique email key, including concurrent submissions, new request UUIDs, and direct Table Editor writes. Identical request-ID retries still acknowledge the original save. Duplicate attempts save no record and queue no welcome email; the form preserves the entered details and explains that the email is already registered.
+
+Existing duplicate records are preserved and their request-ID retries still work. They block additional registrations for that email. Project owners can review these records separately; this migration does not merge or delete them. When an administrator changes or deletes a record, the email becomes available again only when no remaining record uses it. Browser roles cannot read or modify the private email claims.
+
+## Welcome email deployment
+
+1. Apply [202701020008_registration_welcome.sql](supabase/migrations/202701020008_registration_welcome.sql) after migration 007. This adds a private email queue and an insert trigger. Existing registrations are preserved and are not emailed retroactively.
+2. Configure the same `RESEND_API_KEY`, verified `INVITE_FROM_EMAIL`, `APP_BASE_URL`, and optional `ALLOWED_ORIGINS` secrets used by administrator invitations. Optionally set `WELCOME_FROM_EMAIL` to a different verified sender; otherwise the invitation sender is used. Never put these secrets in `VITE_*` variables.
+3. Deploy the new public registration Edge Function to the project configured by the website:
+
+   ```sh
+   npx supabase functions deploy register --project-ref YOUR_PROJECT_REF
+   ```
+
+4. Enable `pg_cron` and `pg_net` in **Database → Extensions**. In **Supabase Vault**, create `echo_project_url` containing the project URL and `echo_server_key` containing the project's default secret API key (or built-in service-role key on legacy projects). This must match the server key available to the Edge Function. Run [schedule_welcome_retries.sql](supabase/schedule_welcome_retries.sql) in the SQL Editor to retry pending messages every minute, up to five per invocation. The scheduler follows [Supabase's Vault and cron pattern](https://supabase.com/docs/guides/functions/schedule-functions). Restrict database login access because pg_net temporarily queues request headers in the database.
+5. Rebuild and deploy the website. Deploy the migration and function before the website, so the new intake endpoint exists when the updated form is loaded.
+
+The form calls `/functions/v1/register`, which validates the save through the existing database intake RPC before attempting email delivery. The queue is written in the registration transaction, so failed registrations produce no messages. Failed email delivery or missing email configuration does not undo a successful registration. Older clients and Table Editor inserts also enqueue messages for the scheduled worker. Without the scheduler, only submissions through the new Edge Function attempt immediate delivery; failures remain pending until an identical submission retry or a server-authorized worker call.
+
+Identical submission retries create no extra queue records. A one-minute lease prevents concurrent sends, and a stable Resend idempotency key protects retries after uncertain responses. Accepted messages are marked with `sent_at`; this means provider acceptance, not confirmed inbox delivery. See **Resend → Emails** for delivery/bounce status. Automatic retries stop 23 hours after the first attempt, before [Resend's 24-hour idempotency window](https://resend.com/changelog/idempotency-keys) expires. Review any remaining rows against Resend's logs before taking further action; resetting an uncertain delivery can duplicate an email. Keep the sender and message content unchanged while jobs are retrying, since Resend requires identical payloads for an idempotency key.
+
+Project operators can inspect outstanding messages in the SQL Editor (browser roles cannot access this queue):
+
+```sql
+select registration_id, created_at, first_attempt_at, attempts,
+  first_attempt_at < now() - interval '23 hours' as needs_review
+from echo_private.registration_welcome_emails
+where sent_at is null
+order by created_at;
+```
+
+Check Edge Function logs for deferred sends and the Cron job history for scheduler errors. After fixing missing secrets, pending messages with no prior attempt remain eligible. To stop scheduled retries, run `select cron.unschedule('echo-welcome-retries');` in the SQL Editor.
+
+If submitting on localhost reports a connection error, check that `register` is deployed to the project in `.env.local`. A `404` / `Requested function was not found` response from `/functions/v1/register` means the function is missing; the failed browser preflight can hide that response as a network error. From the inner `attendent` directory, run `npx supabase functions deploy register --project-ref YOUR_PROJECT_REF`. Include your exact local origin in the function's `ALLOWED_ORIGINS` secret, for example `http://localhost:5173,http://127.0.0.1:5173`, and keep `APP_BASE_URL` set to the public website origin. Use the actual Vite port if it differs from 5173.
+
 ## Administrator create-password emails
 
 Apply [202612310006_admin_member_passwords.sql](supabase/migrations/202612310006_admin_member_passwords.sql), then [202701010007_admin_invitations.sql](supabase/migrations/202701010007_admin_invitations.sql) in the ECHO Supabase SQL Editor. Existing credentials continue to work. Keep migrations in order; do not rerun an older migration over a newer one.
@@ -114,17 +161,17 @@ References: [Vite environment variables](https://vite.dev/guide/env-and-mode), [
 
 ## How a registration is saved
 
-The form calls `POST <SUPABASE_URL>/rest/v1/rpc/submit_registration` using the public publishable key. The narrowly scoped PostgreSQL function validates the incoming fields, then inserts a record into `public.registrations`. The function uses a fixed empty search path and fully qualified table references.
+The form calls `POST <SUPABASE_URL>/functions/v1/register` using the public publishable key. The Edge Function calls `submit_registration` with server credentials, then attempts the queued welcome email. The narrowly scoped PostgreSQL function validates the incoming fields, then inserts a record into `public.registrations`. The function uses a fixed empty search path and fully qualified table references.
 
 - Nickname is required, appears before Date of Birth, supports browser autofill, and is stored as `nickname`. Blank or whitespace-only nicknames are rejected. Older records without a nickname are preserved; the database constraint applies to new inserts and updates.
 - All personal fields have database constraints, including actual dates, no future DOB, phone format, email, field lengths, country format, and postal codes.
 - Dates entered as `MM/DD/YYYY` are stored as PostgreSQL `date` values. Creation times are set by the database.
 - Each submission has a UUID. An identical retry acknowledges the existing save; a conflicting retry cannot overwrite it. The UUID is held in memory for the current form session only.
-- Row Level Security is enabled. The `anon` and `authenticated` browser roles have **no SELECT, INSERT, UPDATE, or DELETE access** to the table. Their only registration permission is executing the write-only intake function. No personal information is returned from it.
+- Row Level Security is enabled. The `anon` and `authenticated` browser roles have **no SELECT, INSERT, UPDATE, or DELETE access** to the table. Their only database registration permission is executing the write-only intake function; email queue operations require server credentials. No personal information is returned from it.
 - Success appears only after Supabase acknowledges the matching submission UUID. Network failures, database errors, and malformed acknowledgments preserve the form and show an error.
 - Authorized project administrators can view records in the Supabase Table Editor under **public → registrations**. Do not add permissive read policies to make a browser dashboard work.
 
-The intake function intentionally permits unauthenticated registration, because this is a public registration form. The publishable key is public, and RLS does not prevent submission spam. Before public production use, add rate limiting/bot protection appropriate to your traffic, an accurate privacy notice and retention policy, and restricted staff access to the Supabase organization. Protect administrative credentials and backups. Browser reloads or separate tabs generate new request UUIDs, so they are distinct registrations; the system does not deduplicate people by email.
+The intake function intentionally permits unauthenticated registration, because this is a public registration form. The publishable key is public, and RLS does not prevent submission spam. Before public production use, add rate limiting/bot protection appropriate to your traffic, an accurate privacy notice and retention policy, and restricted staff access to the Supabase organization. Protect administrative credentials and backups. Browser reloads or separate tabs generate new request UUIDs, but migration 010 prevents a second registration for an existing email address.
 
 ## Checks
 
@@ -148,10 +195,11 @@ The database tests apply the actual migration to an isolated PostgreSQL engine (
 src/components/ui/       reusable UI components
 src/components/          form fields and DOB picker
 src/lib/registration.ts  validation and input formatting
-src/lib/submission.ts    Supabase RPC submission and acknowledgment
+src/lib/submission.ts    registration Edge Function submission and acknowledgment
 src/App.tsx              registration page
 src/index.css            monochrome responsive theme
-supabase/migrations/     database schema, restrictions, and intake function
+supabase/migrations/     database schema, restrictions, intake, and email queue
+supabase/functions/      registration welcome and administrator invitation services
 .env.example             public configuration template
 tests/                   validation, submission, database, and browser tests
 ```

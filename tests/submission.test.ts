@@ -21,9 +21,9 @@ test('missing configuration never falls back to a local database', async () => {
   await assert.rejects(submitRegistration(valid, id, { environment: {}, fetcher: async () => { called = true; return new Response('{}') } }), kind('configuration'))
   assert.equal(called, false)
 })
-test('sends validated data only to the Supabase intake RPC and requires acknowledgment', async () => {
+test('sends validated data only to the registration Edge Function and requires acknowledgment', async () => {
   const result = await submitRegistration(valid, id, { environment, fetcher: async (url, init) => {
-    assert.equal(url, 'https://echo-test.supabase.co/rest/v1/rpc/submit_registration')
+    assert.equal(url, 'https://echo-test.supabase.co/functions/v1/register')
     assert.equal(init?.method, 'POST')
     assert.equal(new Headers(init?.headers).get('apikey'), environment.VITE_SUPABASE_PUBLISHABLE_KEY)
     assert.equal(new Headers(init?.headers).has('authorization'), false)
@@ -53,6 +53,28 @@ test('missing or blank nicknames are rejected before a network request', async (
     await assert.rejects(submitRegistration({ ...valid, nickname }, id, { environment, fetcher }), kind('validation'))
   }
   assert.equal(called, false)
+})
+test('duplicate email conflicts explain that the person is already registered', async () => {
+  await assert.rejects(submitRegistration(valid, id, { environment, fetcher: async () => Response.json({ code: 'REGISTRATION_EXISTS' }, { status: 409 }) }), error => {
+    assert.ok(error instanceof SubmissionError)
+    assert.equal(error.kind, 'conflict')
+    assert.match(error.message, /email address is already registered/)
+    assert.ok(!error.message.includes('Refresh'))
+    return true
+  })
+})
+
+test('a missing registration function is a setup error, including when its preflight hides the 404', async () => {
+  const calls: RequestInit[] = []
+  await assert.rejects(submitRegistration(valid, id, { environment, fetcher: async (_url, init) => {
+    calls.push(init!)
+    if (init?.method === 'POST') throw new TypeError('Failed to fetch')
+    return Response.json({ code: 'NOT_FOUND' }, { status: 404 })
+  } }), kind('configuration'))
+  assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+  assert.equal(calls[1].body, undefined)
+  assert.equal(calls[1].credentials, 'omit')
+  await assert.rejects(submitRegistration(valid, id, { environment, fetcher: async () => Response.json({ code: 'NOT_FOUND' }, { status: 404 }) }), kind('configuration'))
 })
 
 test('identifies missing database setup without exposing database details', async () => {

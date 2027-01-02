@@ -3,3 +3,7 @@ project_id = "echo"
 # This app uses custom administrator sessions, checked inside the function by PostgreSQL.
 [functions.admin-invitations]
 verify_jwt = false
+
+# Public registration intake; retryPending requests require a server key in code.
+[functions.register]
+verify_jwt = false

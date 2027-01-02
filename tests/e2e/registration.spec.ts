@@ -28,7 +28,7 @@ test('validation, searchable states, phone formatting, confirmation, loading and
   await page.getByRole('button', { name: 'Keep editing' }).click()
   await expect(page.locator('#firstName')).toHaveValue('Alex')
   let requests = 0
-  await page.route('**/rest/v1/rpc/submit_registration', async route => {
+  await page.route('**/functions/v1/register', async route => {
     requests++
     const body = route.request().postDataJSON()
     expect(body.p_registration.city).toBe('Chicago')
@@ -69,10 +69,24 @@ test('API errors preserve entered data for retry', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Search state' }).fill('Illinois')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
-  await page.route('**/rest/v1/rpc/submit_registration', route => route.fulfill({ status: 500, body: '{}' }))
+  await page.route('**/functions/v1/register', route => route.fulfill({ status: 500, body: '{}' }))
   await page.getByRole('button', { name: 'Submit Registration' }).click()
   await expect(page.getByText('Your registration could not be saved.', { exact: false })).toBeVisible()
   await expect(page.locator('#firstName')).toHaveValue('Alex')
+  await expect(page.getByRole('button', { name: 'Submit Registration' })).toBeEnabled()
+})
+
+test('duplicate email submissions explain the conflict and preserve the form', async ({ page }) => {
+  await page.goto('/')
+  for (const [id, value] of Object.entries({ firstName: 'Alex', lastName: 'Morgan', nickname: 'Lex', dateOfBirth: '04/12/1995', phone: '3125550199', email: 'alex@example.com', street: '123 Test Street', city: 'Chicago', zip: '60601' })) await page.locator(`#${id}`).fill(value)
+  await page.locator('#state').click()
+  await page.getByRole('combobox', { name: 'Search state' }).fill('Illinois')
+  await page.getByRole('option', { name: 'Illinois' }).click()
+  await page.route('**/functions/v1/register', route => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ code: 'REGISTRATION_EXISTS', message: 'This email address is already registered.' }) }))
+  await page.getByRole('button', { name: 'Submit Registration' }).click()
+  await expect(page.getByRole('alert')).toContainText('This email address is already registered.')
+  await expect(page.getByText('Registration complete.')).toHaveCount(0)
+  await expect(page.locator('#email')).toHaveValue('alex@example.com')
   await expect(page.getByRole('button', { name: 'Submit Registration' })).toBeEnabled()
 })
 
@@ -82,7 +96,7 @@ test('unconfirmed database responses never show success', async ({ page }) => {
   await page.locator('#state').click()
   await page.getByRole('combobox', { name: 'Search state' }).fill('Illinois')
   await page.getByRole('option', { name: 'Illinois' }).click()
-  await page.route('**/rest/v1/rpc/submit_registration', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }))
+  await page.route('**/functions/v1/register', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }))
   await page.getByRole('button', { name: 'Submit Registration' }).click()
   await expect(page.getByText('The registration service did not confirm your save.', { exact: false })).toBeVisible()
   await expect(page.getByText('Registration complete.')).toHaveCount(0)
@@ -95,7 +109,7 @@ test('outdated Supabase schemas show an actionable localhost setup error', async
   await page.locator('#state').click()
   await page.getByRole('combobox', { name: 'Search state' }).fill('Illinois')
   await page.getByRole('option', { name: 'Illinois' }).click()
-  await page.route('**/rest/v1/rpc/submit_registration', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: '22023', message: 'Invalid registration fields.' }) }))
+  await page.route('**/functions/v1/register', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: '22023', message: 'Invalid registration fields.' }) }))
   await page.getByRole('button', { name: 'Submit Registration' }).click()
   await expect(page.getByText('Supabase needs the nickname setup update.', { exact: false })).toBeVisible()
   await expect(page.locator('#nickname')).toHaveValue('Lex')
